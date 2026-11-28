@@ -1,0 +1,32 @@
+# ESP32-C3 SuperMini with TI CC1101 433.92 MHz SPI transceiver and E-Stop button.
+# Board-specific deltas only; shared config lives in sdkconfig.defaults.
+
+CONFIG_IDF_TARGET="esp32c3"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Native USB only (no USB-UART bridge): console on the built-in USB-Serial-JTAG, so the
+# serial console reads commands from the port the host actually sees.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# The ESP32-C3 SuperMini's built-in blue LED on GPIO 8 is active-low (LOW = ON).
+CONFIG_OPENSHOCK_MONO_LED_ACTIVE_LOW=y
+
+# TI CC1101 configured in 433.92 MHz OOK asynchronous serial TX mode over SPI2.
+# ESP32 RMT drives CC1101 GDO0 via OPENSHOCK_RF_TX_GPIO.
+CONFIG_OPENSHOCK_CC1101_ENABLE=y
+CONFIG_OPENSHOCK_CC1101_SPI_SCK_GPIO=6
+CONFIG_OPENSHOCK_CC1101_SPI_MISO_GPIO=5
+CONFIG_OPENSHOCK_CC1101_SPI_MOSI_GPIO=4
+CONFIG_OPENSHOCK_CC1101_SPI_CS_GPIO=10
+CONFIG_OPENSHOCK_CC1101_FREQ_HZ=433920000
+CONFIG_OPENSHOCK_CC1101_PA_POWER=0xC0
+
+# Hardware pins (stamped into the app image by scripts/stamp_board.py):
+#   RF TX (CC1101 GDO0):  GPIO 3
+#   E-Stop button to GND: GPIO 1 (momentary by default; add OPENSHOCK_ESTOP_LATCHING=y for a latching switch)
+#   Onboard blue LED:     GPIO 8 (ESP32-C3 SuperMini)
+OPENSHOCK_RF_TX_GPIO=3
+OPENSHOCK_ESTOP_PIN=1
+OPENSHOCK_LED_GPIO=8
+# GPIO 8 is a strapping pin wired to the SuperMini's onboard LED; bypassed for the status LED.
+OPENSHOCK_GPIO_BYPASS=8
