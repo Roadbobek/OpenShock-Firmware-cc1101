@@ -17,6 +17,7 @@ const char* const TAG = "CC1101";
 #include <esp_rom_sys.h>
 #include <freertos/task.h>
 
+#include <algorithm>
 #include <cstring>
 
 using namespace OpenShock;
@@ -90,6 +91,8 @@ namespace {
 
 CC1101Driver::CC1101Driver()
   : m_spiDevice(nullptr)
+  , m_csPin(GPIO_NUM_NC)
+  , m_misoPin(GPIO_NUM_NC)
   , m_busOwned(false)
   , m_initialized(false)
   , m_inTx(false)
@@ -124,7 +127,7 @@ bool CC1101Driver::manualReset(const Config& config)
   gpio_config_t inCfg = {
     .pin_bit_mask = 1ULL << config.misoPin,
     .mode         = GPIO_MODE_INPUT,
-    .pull_up_en   = GPIO_PULLUP_DISABLE,
+    .pull_up_en   = GPIO_PULLUP_ENABLE,  // Pull-up so an unconnected MISO reads 1 instead of floating 0
     .pull_down_en = GPIO_PULLDOWN_DISABLE,
     .intr_type    = GPIO_INTR_DISABLE,
   };
@@ -135,11 +138,13 @@ bool CC1101Driver::manualReset(const Config& config)
   gpio_set_level(config.sckPin, 0);
   gpio_set_level(config.mosiPin, 0);
   gpio_set_level(config.csPin, 1);
-  esp_rom_delay_us(5);
+  esp_rom_delay_us(10);
+  const int misoWhileCsHigh = gpio_get_level(config.misoPin);
+
   gpio_set_level(config.csPin, 0);
-  esp_rom_delay_us(5);
+  esp_rom_delay_us(10);
   gpio_set_level(config.csPin, 1);
-  esp_rom_delay_us(45);
+  esp_rom_delay_us(50);
 
   // Pull CSN low and wait for SO (MISO) to drop low (CHIP_RDYn = 0, crystal oscillator ready).
   gpio_set_level(config.csPin, 0);
@@ -152,19 +157,92 @@ bool CC1101Driver::manualReset(const Config& config)
     }
     esp_rom_delay_us(100);
   }
+  const int misoWhileCsLow = gpio_get_level(config.misoPin);
   gpio_set_level(config.csPin, 1);
-  esp_rom_delay_us(5);
+  esp_rom_delay_us(10);
 
-  if (!chipReady) {
-    OS_LOGW(TAG, "CC1101 MISO (GPIO %d) stayed HIGH while CSN (GPIO %d) was LOW - check VCC(3.3V), GND, CSN, and SO/MISO wiring", config.misoPin, config.csPin);
-  }
+  OS_LOGI(TAG, "Reset check: MISO(CS=HIGH)=%d MISO(CS=LOW)=%d chipReady=%d", misoWhileCsHigh, misoWhileCsLow, chipReady ? 1 : 0);
 
-  // Release pins cleanly before handing them to SPI2
-  gpio_reset_pin(config.csPin);
+  // Release SCK/MOSI/MISO for SPI2, but keep CSN configured as output HIGH (managed manually).
   gpio_reset_pin(config.sckPin);
   gpio_reset_pin(config.mosiPin);
   gpio_reset_pin(config.misoPin);
   return true;
+}
+
+bool CC1101Driver::waitChipReady(uint32_t timeoutMs)
+{
+  int64_t deadline = OpenShock::millis() + static_cast<int64_t>(timeoutMs);
+  while (gpio_get_level(m_misoPin) != 0) {
+    if (OpenShock::millis() >= deadline) {
+      return false;
+    }
+    esp_rom_delay_us(10);
+  }
+  return true;
+}
+
+void CC1101Driver::runBitBangDiagnostic(const Config& config)
+{
+  // Slow ~50 kHz software SPI probe on the exact same pins to separate SPI driver issues from wiring issues.
+  auto bitBangReadStatus = [&](uint8_t reg, uint8_t& statusByte, uint8_t& valByte) {
+    auto xferByte = [&](uint8_t out) -> uint8_t {
+      uint8_t in = 0;
+      for (int bit = 7; bit >= 0; --bit) {
+        gpio_set_level(config.mosiPin, (out >> bit) & 1);
+        esp_rom_delay_us(10);
+        gpio_set_level(config.sckPin, 1);
+        esp_rom_delay_us(5);
+        in = static_cast<uint8_t>((in << 1) | (gpio_get_level(config.misoPin) & 1));
+        esp_rom_delay_us(5);
+        gpio_set_level(config.sckPin, 0);
+      }
+      return in;
+    };
+
+    gpio_set_level(config.csPin, 0);
+    int64_t deadline = OpenShock::millis() + 10;
+    while (gpio_get_level(config.misoPin) != 0 && OpenShock::millis() < deadline) {
+      esp_rom_delay_us(10);
+    }
+    statusByte = xferByte(reg | kReadBurst);
+    valByte    = xferByte(0x00);
+    esp_rom_delay_us(10);
+    gpio_set_level(config.csPin, 1);
+    esp_rom_delay_us(20);
+  };
+
+  const gpio_num_t outPins[] = {config.csPin, config.sckPin, config.mosiPin};
+  for (gpio_num_t pin : outPins) {
+    gpio_reset_pin(pin);
+    gpio_config_t cfg = {
+      .pin_bit_mask = 1ULL << pin,
+      .mode         = GPIO_MODE_OUTPUT,
+      .pull_up_en   = GPIO_PULLUP_DISABLE,
+      .pull_down_en = GPIO_PULLDOWN_DISABLE,
+      .intr_type    = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&cfg);
+  }
+  gpio_set_level(config.csPin, 1);
+  gpio_set_level(config.sckPin, 0);
+  gpio_set_level(config.mosiPin, 0);
+
+  gpio_reset_pin(config.misoPin);
+  gpio_config_t inCfg = {
+    .pin_bit_mask = 1ULL << config.misoPin,
+    .mode         = GPIO_MODE_INPUT,
+    .pull_up_en   = GPIO_PULLUP_ENABLE,
+    .pull_down_en = GPIO_PULLDOWN_DISABLE,
+    .intr_type    = GPIO_INTR_DISABLE,
+  };
+  gpio_config(&inCfg);
+  esp_rom_delay_us(50);
+
+  uint8_t pSt = 0, pVal = 0, vSt = 0, vVal = 0;
+  bitBangReadStatus(kStatPartnum, pSt, pVal);
+  bitBangReadStatus(kStatVersion, vSt, vVal);
+  OS_LOGW(TAG, "BitBang(50kHz) diagnostic: PARTNUM=[st=0x%02X val=0x%02X] VERSION=[st=0x%02X val=0x%02X]", pSt, pVal, vSt, vVal);
 }
 
 bool CC1101Driver::Init(const Config& config)
@@ -177,6 +255,9 @@ bool CC1101Driver::Init(const Config& config)
     OS_LOGE(TAG, "Invalid CC1101 SPI pin configuration (SCK=%d MISO=%d MOSI=%d CS=%d)", config.sckPin, config.misoPin, config.mosiPin, config.csPin);
     return false;
   }
+
+  m_csPin   = config.csPin;
+  m_misoPin = config.misoPin;
 
   if (!manualReset(config)) {
     OS_LOGE(TAG, "Failed to perform manual reset pulse on CC1101 SPI pins");
@@ -202,14 +283,17 @@ bool CC1101Driver::Init(const Config& config)
     return false;
   }
 
+  // Keep a weak pull-up on MISO so an unconnected line reads HIGH (0xFF) instead of floating LOW (0x00).
+  gpio_pullup_en(config.misoPin);
+
   spi_device_interface_config_t devConfig = {};
   devConfig.mode                          = 0;
-  devConfig.clock_speed_hz                = config.spiClockHz;
-  devConfig.spics_io_num                  = config.csPin;
-  devConfig.queue_size                    = 1;
-  // Give CC1101 time after CSN falls for CHIP_RDYn before the first SCLK edge, and hold CSN after last edge.
-  devConfig.cs_ena_pretrans  = 4;
-  devConfig.cs_ena_posttrans = 2;
+  devConfig.clock_speed_hz                = std::min(config.spiClockHz, 1'000'000);
+  // Manage CSN manually so we can honor CC1101's CHIP_RDYn (MISO == LOW) handshake before every transaction.
+  devConfig.spics_io_num     = -1;
+  devConfig.cs_ena_pretrans  = 0;
+  devConfig.cs_ena_posttrans = 0;
+  devConfig.queue_size       = 1;
 
   err = spi_bus_add_device(SPI2_HOST, &devConfig, &m_spiDevice);
   if (err != ESP_OK) {
@@ -219,28 +303,30 @@ bool CC1101Driver::Init(const Config& config)
   }
 
   // Soft reset and wait for oscillator startup
-  if (!strobe(kStrobeSres)) {
+  uint8_t sresStatus = 0;
+  if (!strobe(kStrobeSres, &sresStatus)) {
     OS_LOGE(TAG, "Failed to send SRES strobe");
     Deinit();
     return false;
   }
   vTaskDelay(pdMS_TO_TICKS(5));
 
-  uint8_t partnum = 0;
-  uint8_t version = 0;
-  if (!readStatusReg(kStatPartnum, partnum) || !readStatusReg(kStatVersion, version)) {
+  uint8_t partnum = 0, partStatus = 0;
+  uint8_t version = 0, verStatus  = 0;
+  if (!readStatusReg(kStatPartnum, partnum, &partStatus) || !readStatusReg(kStatVersion, version, &verStatus)) {
     OS_LOGE(TAG, "Failed to read CC1101 PARTNUM/VERSION");
     Deinit();
     return false;
   }
 
   if (version == 0x00 || version == 0xFF) {
-    OS_LOGE(TAG, "CC1101 not detected on SPI (PARTNUM=0x%02X VERSION=0x%02X) - check 3.3V, GND, SCK(%d), MISO(%d), MOSI(%d), CS(%d)", partnum, version, config.sckPin, config.misoPin, config.mosiPin, config.csPin);
+    OS_LOGE(TAG, "CC1101 not detected on SPI (SRES_ST=0x%02X PARTNUM=[st=0x%02X val=0x%02X] VERSION=[st=0x%02X val=0x%02X]) - check 3.3V, GND, SCK(%d), MISO(%d), MOSI(%d), CS(%d)", sresStatus, partStatus, partnum, verStatus, version, config.sckPin, config.misoPin, config.mosiPin, config.csPin);
     Deinit();
+    runBitBangDiagnostic(config);
     return false;
   }
 
-  OS_LOGI(TAG, "CC1101 detected (PARTNUM=0x%02X, VERSION=0x%02X)", partnum, version);
+  OS_LOGI(TAG, "CC1101 detected (PARTNUM=0x%02X, VERSION=0x%02X, STATUS=0x%02X)", partnum, version, verStatus);
 
   if (!configureOokAsyncTx(config.frequencyHz, config.paPower)) {
     OS_LOGE(TAG, "Failed to configure CC1101 for OOK asynchronous TX");
@@ -269,42 +355,59 @@ void CC1101Driver::Deinit()
     m_busOwned = false;
   }
 
+  if (m_csPin != GPIO_NUM_NC) {
+    gpio_set_level(m_csPin, 1);
+  }
+
   m_initialized = false;
   m_inTx        = false;
 }
 
-bool CC1101Driver::strobe(uint8_t cmd)
+bool CC1101Driver::transfer(const uint8_t* tx, uint8_t* rx, std::size_t len)
 {
-  if (m_spiDevice == nullptr) {
+  if (m_spiDevice == nullptr || m_csPin == GPIO_NUM_NC || tx == nullptr || len == 0 || len > 17) {
     return false;
   }
 
-  spi_transaction_t t = {};
-  t.flags             = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA;
-  t.length            = 8;
-  t.tx_data[0]        = cmd;
+  gpio_set_level(m_csPin, 0);
+  waitChipReady(5);
 
-  return spi_device_polling_transmit(m_spiDevice, &t) == ESP_OK;
+  spi_transaction_t t = {};
+  t.length            = len * 8;
+  t.tx_buffer         = tx;
+  t.rx_buffer         = rx;
+
+  esp_err_t err = spi_device_polling_transmit(m_spiDevice, &t);
+
+  esp_rom_delay_us(1);
+  gpio_set_level(m_csPin, 1);
+  esp_rom_delay_us(1);
+
+  return err == ESP_OK;
+}
+
+bool CC1101Driver::strobe(uint8_t cmd, uint8_t* statusOut)
+{
+  uint8_t rx = 0;
+  if (!transfer(&cmd, &rx, 1)) {
+    return false;
+  }
+  if (statusOut != nullptr) {
+    *statusOut = rx;
+  }
+  return true;
 }
 
 bool CC1101Driver::writeReg(uint8_t reg, uint8_t value)
 {
-  if (m_spiDevice == nullptr) {
-    return false;
-  }
-
-  spi_transaction_t t = {};
-  t.flags             = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA;
-  t.length            = 16;
-  t.tx_data[0]        = reg | kWriteSingle;
-  t.tx_data[1]        = value;
-
-  return spi_device_polling_transmit(m_spiDevice, &t) == ESP_OK;
+  const uint8_t tx[2] = {static_cast<uint8_t>(reg | kWriteSingle), value};
+  uint8_t rx[2]       = {};
+  return transfer(tx, rx, sizeof(tx));
 }
 
 bool CC1101Driver::writeBurst(uint8_t reg, const uint8_t* data, std::size_t len)
 {
-  if (m_spiDevice == nullptr || data == nullptr || len == 0 || len > 16) {
+  if (data == nullptr || len == 0 || len > 16) {
     return false;
   }
 
@@ -312,50 +415,31 @@ bool CC1101Driver::writeBurst(uint8_t reg, const uint8_t* data, std::size_t len)
   uint8_t rxBuf[17];
   txBuf[0] = reg | kWriteBurst;
   std::memcpy(txBuf + 1, data, len);
-
-  spi_transaction_t t = {};
-  t.length            = (len + 1) * 8;
-  t.tx_buffer         = txBuf;
-  t.rx_buffer         = rxBuf;
-
-  return spi_device_polling_transmit(m_spiDevice, &t) == ESP_OK;
+  return transfer(txBuf, rxBuf, len + 1);
 }
 
 bool CC1101Driver::readReg(uint8_t reg, uint8_t& out)
 {
-  if (m_spiDevice == nullptr) {
+  const uint8_t tx[2] = {static_cast<uint8_t>(reg | kReadSingle), 0x00};
+  uint8_t rx[2]       = {};
+  if (!transfer(tx, rx, sizeof(tx))) {
     return false;
   }
-
-  spi_transaction_t t = {};
-  t.flags             = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA;
-  t.length            = 16;
-  t.tx_data[0]        = reg | kReadSingle;
-  t.tx_data[1]        = 0x00;
-
-  if (spi_device_polling_transmit(m_spiDevice, &t) != ESP_OK) {
-    return false;
-  }
-  out = t.rx_data[1];
+  out = rx[1];
   return true;
 }
 
-bool CC1101Driver::readStatusReg(uint8_t reg, uint8_t& out)
+bool CC1101Driver::readStatusReg(uint8_t reg, uint8_t& out, uint8_t* statusOut)
 {
-  if (m_spiDevice == nullptr) {
+  const uint8_t tx[2] = {static_cast<uint8_t>(reg | kReadBurst), 0x00};
+  uint8_t rx[2]       = {};
+  if (!transfer(tx, rx, sizeof(tx))) {
     return false;
   }
-
-  spi_transaction_t t = {};
-  t.flags             = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA;
-  t.length            = 16;
-  t.tx_data[0]        = reg | kReadBurst;
-  t.tx_data[1]        = 0x00;
-
-  if (spi_device_polling_transmit(m_spiDevice, &t) != ESP_OK) {
-    return false;
+  if (statusOut != nullptr) {
+    *statusOut = rx[0];
   }
-  out = t.rx_data[1];
+  out = rx[1];
   return true;
 }
 

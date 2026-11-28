@@ -47,16 +47,21 @@ namespace OpenShock {
 
   private:
     bool manualReset(const Config& config);
-    bool strobe(uint8_t cmd);
+    bool waitChipReady(uint32_t timeoutMs);
+    bool transfer(const uint8_t* tx, uint8_t* rx, std::size_t len);
+    bool strobe(uint8_t cmd, uint8_t* statusOut = nullptr);
     bool writeReg(uint8_t reg, uint8_t value);
     bool writeBurst(uint8_t reg, const uint8_t* data, std::size_t len);
     bool readReg(uint8_t reg, uint8_t& out);
-    bool readStatusReg(uint8_t reg, uint8_t& out);
+    bool readStatusReg(uint8_t reg, uint8_t& out, uint8_t* statusOut = nullptr);
     bool readMarcState(uint8_t& state);
     bool waitForState(uint8_t targetState, uint32_t timeoutMs);
     bool configureOokAsyncTx(uint32_t frequencyHz, uint8_t paPower);
+    void runBitBangDiagnostic(const Config& config);
 
     spi_device_t* m_spiDevice;
+    gpio_num_t m_csPin;
+    gpio_num_t m_misoPin;
     bool m_busOwned;
     bool m_initialized;
     bool m_inTx;
