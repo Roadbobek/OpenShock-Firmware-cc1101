@@ -141,6 +141,24 @@ bool CC1101Driver::manualReset(const Config& config)
   gpio_set_level(config.csPin, 1);
   esp_rom_delay_us(45);
 
+  // Pull CSN low and wait for SO (MISO) to drop low (CHIP_RDYn = 0, crystal oscillator ready).
+  gpio_set_level(config.csPin, 0);
+  int64_t readyDeadline = OpenShock::millis() + 20;
+  bool chipReady        = false;
+  while (OpenShock::millis() < readyDeadline) {
+    if (gpio_get_level(config.misoPin) == 0) {
+      chipReady = true;
+      break;
+    }
+    esp_rom_delay_us(100);
+  }
+  gpio_set_level(config.csPin, 1);
+  esp_rom_delay_us(5);
+
+  if (!chipReady) {
+    OS_LOGW(TAG, "CC1101 MISO (GPIO %d) stayed HIGH while CSN (GPIO %d) was LOW - check VCC(3.3V), GND, CSN, and SO/MISO wiring", config.misoPin, config.csPin);
+  }
+
   // Release pins cleanly before handing them to SPI2
   gpio_reset_pin(config.csPin);
   gpio_reset_pin(config.sckPin);
@@ -206,7 +224,7 @@ bool CC1101Driver::Init(const Config& config)
     Deinit();
     return false;
   }
-  vTaskDelay(pdMS_TO_TICKS(2));
+  vTaskDelay(pdMS_TO_TICKS(5));
 
   uint8_t partnum = 0;
   uint8_t version = 0;

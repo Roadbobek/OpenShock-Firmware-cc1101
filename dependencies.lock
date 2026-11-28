@@ -29,11 +29,11 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 6.1.0
+    version: 6.1.1
 direct_dependencies:
 - espressif/esp_websocket_client
 - espressif/jsmn
 - espressif/json_generator
 manifest_hash: fdbd37009830b0ba06da199c3db943a10aaa1182b311045c502121c502d74dd5
-target: esp32s3
+target: esp32c3
 version: 3.0.0
