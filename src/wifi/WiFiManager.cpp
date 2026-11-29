@@ -450,6 +450,16 @@ bool WiFiManager::Init()
   WiFi.setAutoConnect(false);
   WiFi.setAutoReconnect(false);
   WiFi.enableSTA(true);
+#ifdef OPENSHOCK_WIFI_MAX_TX_POWER_QDBM
+  {
+    const esp_err_t txPowerErr = esp_wifi_set_max_tx_power(static_cast<int8_t>(OPENSHOCK_WIFI_MAX_TX_POWER_QDBM));
+    if (txPowerErr != ESP_OK) {
+      OS_LOGW(TAG, "Failed to cap WiFi max TX power to %d qdBm: %s", OPENSHOCK_WIFI_MAX_TX_POWER_QDBM, esp_err_to_name(txPowerErr));
+    } else {
+      OS_LOGI(TAG, "Capped WiFi max TX power to %.2f dBm", static_cast<float>(OPENSHOCK_WIFI_MAX_TX_POWER_QDBM) * 0.25f);
+    }
+  }
+#endif
   WiFi.setHostname(hostname.c_str());
 
   // If we recognize the network in the ESP's WiFi cache, try to connect to it
