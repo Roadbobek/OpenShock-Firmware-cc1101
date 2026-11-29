@@ -56,7 +56,11 @@ MonoLedDriver::MonoLedDriver(gpio_num_t gpioPin)
     .channel    = OS_LEDC_CHANNEL,
     .intr_type  = LEDC_INTR_DISABLE,
     .timer_sel  = OS_LEDC_TIMER,
+#ifdef OPENSHOCK_MONO_LED_ACTIVE_LOW
+    .duty       = 255,
+#else
     .duty       = 0,
+#endif
     .hpoint     = 0,
   };
 
@@ -69,7 +73,11 @@ MonoLedDriver::~MonoLedDriver()
 {
   ClearPattern();
 
+#ifdef OPENSHOCK_MONO_LED_ACTIVE_LOW
+  ledc_stop(OS_LEDC_SPEED, OS_LEDC_CHANNEL, 1);  // TODO: Error handling
+#else
   ledc_stop(OS_LEDC_SPEED, OS_LEDC_CHANNEL, 0);  // TODO: Error handling
+#endif
 }
 
 void MonoLedDriver::SetPattern(const State* pattern, std::size_t patternLength)
@@ -128,7 +136,11 @@ void MonoLedDriver::RunPattern()
   while (!m_stopRequested.load(std::memory_order_relaxed)) {
     for (const auto& state : m_pattern) {
       if (m_stopRequested.load(std::memory_order_relaxed)) break;
+#ifdef OPENSHOCK_MONO_LED_ACTIVE_LOW
+      ledc_set_duty(OS_LEDC_SPEED, OS_LEDC_CHANNEL, state.level ? static_cast<uint32_t>(255 - m_brightness) : 255U);
+#else
       ledc_set_duty(OS_LEDC_SPEED, OS_LEDC_CHANNEL, state.level ? m_brightness : 0);
+#endif
       ledc_update_duty(OS_LEDC_SPEED, OS_LEDC_CHANNEL);
 
       // Chunked delay so cooperative shutdown can interrupt long waits

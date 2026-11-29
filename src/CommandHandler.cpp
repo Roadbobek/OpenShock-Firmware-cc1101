@@ -257,6 +257,13 @@ SetGPIOResultCode CommandHandler::SetRfTxPin(gpio_num_t txPin)
     return SetGPIOResultCode::InvalidPin;
   }
 
+#ifdef OPENSHOCK_CC1101_ENABLE
+  if (txPin == static_cast<gpio_num_t>(OPENSHOCK_CC1101_SPI_SCK_GPIO) || txPin == static_cast<gpio_num_t>(OPENSHOCK_CC1101_SPI_MISO_GPIO)
+      || txPin == static_cast<gpio_num_t>(OPENSHOCK_CC1101_SPI_MOSI_GPIO) || txPin == static_cast<gpio_num_t>(OPENSHOCK_CC1101_SPI_CS_GPIO)) {
+    return SetGPIOResultCode::InvalidPin;
+  }
+#endif
+
   DestroyTransmitter();
 
   OS_LOGV(TAG, "Creating new RF transmitter");

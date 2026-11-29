@@ -3,6 +3,9 @@
 #include "Common.h"
 #include "ShockerCommandType.h"
 #include "ShockerModelType.h"
+#ifdef OPENSHOCK_CC1101_ENABLE
+#include "radio/CC1101Driver.h"
+#endif
 
 #include <esp32-hal-rmt.h>
 #include <hal/gpio_types.h>
@@ -31,11 +34,17 @@ namespace OpenShock {
   private:
     void destroy();
     void TransmitTask();
+#ifdef OPENSHOCK_CC1101_ENABLE
+    bool ensureCc1101Tx(uint32_t& failures);
+#endif
 
     struct Command;
 
     gpio_num_t m_txPin;
     rmt_obj_t* m_rmtHandle;
+#ifdef OPENSHOCK_CC1101_ENABLE
+    CC1101Driver m_cc1101;
+#endif
     QueueHandle_t m_queueHandle;
     TaskHandle_t m_taskHandle;
   };
