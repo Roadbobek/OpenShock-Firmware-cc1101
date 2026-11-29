@@ -4,6 +4,11 @@
 CONFIG_IDF_TARGET="esp32c3"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 
+# Generic ESP32-C3 SuperMini boards have a compact ceramic 2.4 GHz antenna and small 3.3V LDO;
+# at the default +20 dBm TX power they often fail Wi-Fi auth/SoftAP beacons (WIFI_REASON_AUTH_EXPIRE)
+# when also powering external peripherals like a CC1101. Cap Wi-Fi TX power to 10 dBm (IDF Kconfig min).
+CONFIG_ESP_PHY_MAX_WIFI_TX_POWER=10
+
 # Native USB only (no USB-UART bridge): console on the built-in USB-Serial-JTAG, so the
 # serial console reads commands from the port the host actually sees.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
